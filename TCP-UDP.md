@@ -1,14 +1,14 @@
 Welcome to the R-Type wiki!
 
-# Architecture Réseau TCP/UDP pour le Moteur de Jeu
+# Architecture Réseau UDP pour le Moteur de Jeu
 
 ## Vue d'ensemble
 
-Ce document explique l'architecture réseau hybride TCP/UDP pour un moteur de jeu C++ capable de gérer des jeux type R-Type (shoot'em up multijoueur).
+Ce document explique l'architecture réseau UDP pour un moteur de jeu C++ capable de gérer des jeux type R-Type (shoot'em up multijoueur).
 
 ---
 
-## Pourquoi TCP ET UDP ?
+## UDP vs TCP, lequel choisir ?
 
 ### Le dilemme du réseau en jeu vidéo
 
@@ -17,38 +17,10 @@ Les jeux en temps réel ont deux besoins contradictoires :
 1. **Fiabilité** : Certaines informations sont critiques et ne peuvent pas être perdues
 2. **Vitesse** : D'autres informations doivent arriver le plus vite possible, même au prix de pertes occasionnelles
 
-Aucun protocole seul ne peut satisfaire ces deux besoins simultanément. D'où l'approche hybride.
+Aucun protocole seul ne peut satisfaire ces deux besoins simultanément.
+Cependant, R-type étant un jeu dont les données périment rapidement (position, bonus, ...), nous avons opté pour la vitesse.
 
----
-
-## TCP : Pour les données critiques
-
-### Qu'est-ce que le TCP ?
-
-**Transmission Control Protocol**
-Un protocole orienté connexion qui garantit :
-- La livraison de tous les paquets
-- L'ordre d'arrivée des paquets
-- La détection et correction des erreurs
-
-### Quand utiliser le TCP ?
-
-Nous utiliserons le TCP pour toute donnée dont la perte causerait une **désynchronisation du game state** :
-
-#### ✅ Événements à envoyer en TCP
-
-- **Suppression d'une entité**
-
-### Pourquoi ces événements seraient-ils gérés en TCP ?
-
-**Exemple concret (R-Type) :**
-
-Si un joueur collecte un power-up laser et que le paquet UDP se perd :
-- ❌ Le serveur pense que le joueur n'a pas le laser
-- ❌ Le client pense qu'il l'a
-- ❌ Résultat : désynchronisation totale
-
-Avec TCP, la collecte est **garantie** d'arriver, même si cela prend 20ms de plus.
+Afin d'expliquer pleinement notre choix, voici plus d'informations:
 
 ### Inconvénients du TCP
 
@@ -58,8 +30,6 @@ Avec TCP, la collecte est **garantie** d'arriver, même si cela prend 20ms de pl
 
 ---
 
-## UDP : Pour les données temps réel
-
 ### Qu'est-ce que l'UDP ?
 
 **User Datagram Protocol** Un protocole sans connexion qui offre :
@@ -68,34 +38,7 @@ Avec TCP, la collecte est **garantie** d'arriver, même si cela prend 20ms de pl
 - Pas de garantie d'ordre
 - Headers minimalistes
 
-### Quand utiliser l'UDP ?
-
-Nous utiliserons l'UDP pour les données **fréquentes et tolérantes aux pertes** :
-
-#### ✅ Événements à envoyer en UDP
-
-- **Position et mouvement**
-  - Position du joueur (envoyée 20-60 fois/sec)
-  - Vélocité
-  - Rotation / orientation
-
-- **Animations et visuels**
-  - État d'animation
-  - Effets de particules
-  - Trails visuels
-
-- **Projectiles non-critiques**
-  - Balles standard (sauf si elles font des dégâts importants)
-  - Projectiles décoratifs
-
-- **Audio**
-  - Déclenchement de sons d'ambiance
-  - Effets sonores répétitifs
-
-- **Input en temps réel**
-  - Pression des touches (si envoyé à haute fréquence)
-
-### Pourquoi ces événements seraient-ils gérés en UDP ?
+### Pourquoi l'UDP ?
 
 **Exemple concret (R-Type) :**
 
@@ -199,7 +142,7 @@ struct PacketHeader {
 ### Structure des paquets
 
 ```cpp
-// Header commun (TCP et UDP)
+// Header commun
 struct PacketHeader {
     uint8_t  protocol_version;  // 1 byte
     uint8_t  message_type;      // 1 byte
@@ -207,16 +150,7 @@ struct PacketHeader {
     uint32_t sequence_number;   // 4 bytes (important pour UDP)
 };
 
-// Exemple de message TCP : Collecte d'item
-struct ItemCollectedMessage {
-    PacketHeader header;
-    uint32_t player_id;
-    uint32_t item_id;
-    uint8_t  item_type;
-    uint32_t timestamp;
-};
-
-// Exemple de message UDP : Position
+// Exemple de message : Position
 struct PlayerPositionMessage {
     PacketHeader header;
     uint32_t player_id;
@@ -232,23 +166,16 @@ struct PlayerPositionMessage {
 ```cpp
 class NetworkManager {
 private:
-    int tcp_socket;
     int udp_socket;
     
 public:
-    // Envoyer des données critiques
-    void SendReliable(const void* data, size_t len) {
-        send(tcp_socket, data, len, 0);
-    }
-    
     // Envoyer des données temps réel
     void SendUnreliable(const void* data, size_t len) {
         sendto(udp_socket, data, len, 0, &server_addr, sizeof(server_addr));
     }
     
-    // Boucle de réception (threads séparés)
-    void ReceiveTCP();  // Thread 1
-    void ReceiveUDP();  // Thread 2
+    // Boucle de réception
+    void ReceiveUDP();  // Thread
 };
 ```
 
@@ -258,7 +185,7 @@ public:
 
 ### Scénario de jeu
 
-1. **Connexion du joueur** (TCP)
+1. **Connexion du joueur**
    - Authentification
    - Réception de l'état initial du monde
 
@@ -269,7 +196,7 @@ public:
    - **TCP** : Destruction d'un boss (gain de points)
    - **UDP** : Animation de l'explosion
 
-3. **Mort du joueur** (TCP)
+3. **Mort du joueur**
    - Notification de mort
    - Mise à jour du score final
    - Préparation du respawn
@@ -280,36 +207,17 @@ public:
 T=0ms    : [UDP] Position joueur 1 (x:100, y:200)
 T=16ms   : [UDP] Position joueur 1 (x:105, y:200)
 T=33ms   : [UDP] Position joueur 1 (x:110, y:200)
-T=42ms   : [TCP] Joueur 1 collecte power-up ID:5
+T=42ms   : [UDP] Joueur 1 collecte power-up ID:5
 T=50ms   : [UDP] Position joueur 1 (x:115, y:200)
 T=67ms   : [UDP] Position joueur 1 (x:120, y:200)
-T=100ms  : [TCP] Boss détruit, +1000 points
+T=100ms  : [UDP] Boss détruit, +1000 points
 ```
 
 ---
 
 ## Conclusion
 
-### Règle d'or
-
-**Si la perte du message casse le jeu → TCP**  
-**Si le message devient obsolète en <100ms → UDP**
-
-### Check-list de décision
-
-Pour chaque type de message :
-
-1. ❓ Que se passe-t-il si ce message se perd ?
-   - Désynchronisation grave → **TCP**
-   - Légère saccade visuelle → **UDP**
-
-2. ❓ Ce message sera-t-il remplacé rapidement par un nouveau ?
-   - Oui (position update) → **UDP**
-   - Non (mort du joueur) → **TCP**
-
-3. ❓ L'ordre d'arrivée est-il critique ?
-   - Oui (séquence d'actions) → **TCP**
-   - Non (positions indépendantes) → **UDP**
+### Protocole UDP : meilleur pour des jeux dont les informations deviennent rapidement obsolètes.
 
 ### Protocole binaire : meilleur pour les jeux en temps réel
 
